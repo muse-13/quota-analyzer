@@ -1,0 +1,216 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>余量 · AI 编程用量分析</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6f6;color:#162e34;font:15px/1.7 system-ui,"Microsoft Yahei";margin:0}main{max-width:1040px;margin:auto;padding:32px 5%}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-size:20px;font-weight:bold;margin-bottom:28px}small,footer,summary{font-size:13px;color:#587078}header small{color:#097467;background:#dff4ec;padding:4px 12px;border-radius:20px}section{background:white;padding:23px;border-radius:18px;border:1px solid #dee7e7;margin:15px 0}#drop{background:#10383f;color:white;padding:32px;border:2px dashed #457477}#drop small{color:#c3d9dc;display:block;margin-top:15px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(23px,4vw,32px)}h2{font-size:17px}button,input,select{font:inherit;border:1px solid #d5e4e5;border-radius:9px;background:white;padding:8px 13px;color:#163b40;cursor:pointer;margin:4px 3px 4px 0;max-width:100%}button:hover{background:#cef6e7}button:disabled{opacity:.5}#live{background:#7df0c5;border-color:transparent;font-weight:bold}#demo{color:white;background:transparent;border-color:#76979e}#status{color:#0a7266;font-weight:600}article{border-top:1px solid #e5eded;padding:15px 0 6px}b,time{font-variant-numeric:tabular-nums;font-size:19px}time{color:#047e70}i{display:block;height:9px;background:#e9efef;border-radius:8px;margin:10px 0;overflow:hidden}i span{display:block;height:100%;background:#19b694}em{font-style:normal;color:#9e540b}summary{cursor:pointer}code{overflow-wrap:anywhere}footer{padding-bottom:25px}#tips p{background:#fff6e6;padding:12px;border-radius:10px}details{margin-top:12px}
+</style>
+<main><header>◩ 余量 <small>● 离线运行 · 数据仅在本页</small></header>
+<section id="drop"><h1>你的 AI 额度花在哪了？</h1><p>选择 sessions 目录，自动分析会话。离线日志无法查询账户实时余额。</p>
+<button id="live">连接 Codex · 用量与浪费分析</button><button id="pick">选择日志文件</button><button id="dir">完整导入文件夹</button><button id="demo">体验示例</button>
+<input hidden type=file multiple accept=".jsonl,.json" id="files"><input hidden type=file webkitdirectory multiple id="folder">
+<small>Codex　%USERPROFILE%\.codex\sessions<br>Claude Code　%USERPROFILE%\.claude\projects<br>Gemini CLI　%USERPROFILE%\.gemini\tmp　（选择项目下的 chats）</small></section>
+<div class="row"><span id="status" role="status">等待导入 · 每次导入替换当前数据</span><button id="clear">清空本页</button></div>
+<section><h2>各工具用量　<small>所选日志全时段 · Token</small></h2><div id="usage"></div></section>
+<section><h2>额度与重置　<small>按日志中的重置时间倒计时</small></h2><button id="check" hidden>立即检查</button><button id="stop" hidden>停止监测</button><div id="note"></div><small id="fresh"></small><div id="limits"></div><details id="past" hidden><summary>查看旧快照（超过 5 分钟）</summary><div id="history"></div></details>
+<details><summary>手动添加或更新重置时间</summary><form id="form"><select id="tool"><option>Codex</option><option>Claude Code</option><option>Gemini CLI</option></select><select id="period"><option>短周期</option><option>周额度</option><option>其他</option></select><input id="when" type="datetime-local" required><button>设置</button></form><small>手动时间单独显示，刷新后清除。</small></details></section>
+<section id="rank" hidden style="overflow-wrap:anywhere"><h2>用量最高的 5 个会话　<small>全部历史 · 用量高不等于浪费</small></h2><div id="top"></div></section><section><h2>浪费提示　<small>仅供排查，不代表实际扣费</small></h2><div id="tips"></div></section>
+<footer>不上传、不写入日志、不保存对话。关闭页面后清除分析结果。再次导入可更新快照。<details><summary>统计口径与限制</summary>支持 Codex rollout JSONL、Claude Code assistant JSONL、Gemini CLI messages JSON。按会话累计值或消息 ID 去重，缺少 ID 时仅按文件内记录统计。Codex 输入已含缓存，Claude 输入合并缓存读写，Gemini 总量可能含思考及工具用量。横条为各工具在已识别 Token 中的占比，与订阅额度无固定换算关系。仅展示最新 Codex 标准限额快照，请勿混合不同账号。超过 32 MiB 的单行或单个 JSON 文档跳过。目录导入仅选日志目录，浏览器可能显示通用上传提示。</details></footer></main>
+<script>
+const $=id=>document.getElementById(id), names=['Codex','Claude Code','Gemini CLI'],num=x=>Number.isFinite(+x)&&+x>0?+x:0,fmt=x=>x.toLocaleString('zh-CN'),date=t=>new Date(t).toLocaleString('zh-CN',{hour12:false})
+let data,limits,manual,repeat,large,skip,seen,errors,busy=false
+function reset(){$('rank').hidden=true;$('top').replaceChildren();data=names.map(()=>({sum:0,input:0,out:0,cache:0}));limits={};manual={};repeat=large=skip=errors=0;seen=new Set()}
+function add(k,v,id){
+if(id&&seen.has(k+':'+id))return
+if(id)seen.add(k+':'+id)
+let cache=num(v.cached_input_tokens??v.cache_read_input_tokens??v.cached),input=num(v.input_tokens??v.input)+(k===1?cache+num(v.cache_creation_input_tokens):0),out=num(v.output_tokens??v.output),sum=num(v.total_tokens??v.total)||input+out
+let d=data[k];d.sum+=sum;d.input+=input;d.out+=out;d.cache+=cache
+if(k&&input-cache>=30000)large++
+}
+function parse(r,s){
+if(!r)return
+let p=r.payload||r
+if(r.type==='session_meta')s.id=p.id
+if(p.type==='token_count'){
+let t=Date.parse(r.timestamp)||0,l=p.rate_limits
+if(l&&(!l.limit_id||l.limit_id==='codex'))for(let a of ['primary','secondary']){
+let w=l[a];if(w&&t>=(limits[a]?.t||0))limits[a]={t,name:'Codex · '+(w.window_minutes===10080?'周额度':w.window_minutes?w.window_minutes/60+' 小时':a==='primary'?'短周期':'长周期'),pct:w.used_percent,end:num(w.resets_at)*1000}}
+let u=p.info?.total_token_usage
+if(u&&num(u.total_tokens)>=num(s.u?.total_tokens)){if(num(u.total_tokens)>num(s.u?.total_tokens)){let v=p.info.last_token_usage;if(v&&num(v.input_tokens)-num(v.cached_input_tokens)>=30000)s.big++}s.u=u}
+}
+if(p.type==='function_call'&&typeof p.arguments==='string'&&p.arguments.length>8&&p.arguments.length<4000){
+let key=p.name+p.arguments
+if(s.calls.has(key))s.rep++
+s.calls.add(key)}
+if(r.type==='assistant'&&r.message?.usage)add(1,r.message.usage,r.message.id)
+if(Array.isArray(r.messages))for(let m of r.messages)if(m?.type==='gemini'&&m.tokens)add(2,m.tokens,m.id)
+}
+const cap=32*1024*1024
+async function read(f){
+let s={calls:new Set(),big:0,rep:0}
+function line(x){if(!x.trim()||(/^(rollout-).*\.jsonl$/i.test(f.name)&&!/(token_count|function_call|session_meta)/.test(x)))return;try{let o=JSON.parse(x);for(let r of Array.isArray(o)?o:[o])parse(r,s)}catch{skip++}}
+if(/\.json$/i.test(f.name)){if(f.size>cap){skip++;return}line(await f.text())}
+else{
+let reader=f.stream().pipeThrough(new TextDecoderStream()).getReader(),tail='',discard=false
+while(true){let {done,value}=await reader.read();if(done)break
+let rows=value.split('\n')
+for(let j=0;j<rows.length;j++){if(!discard)tail+=rows[j];if(tail.length>cap){discard=true;tail='';skip++}
+if(j<rows.length-1){if(!discard)line(tail);tail='';discard=false}}}
+line(tail)}
+if(s.u&&!seen.has('0:'+s.id)){add(0,s.u,s.id);large+=s.big;repeat+=s.rep}
+}
+function tick(){freshness();for(let el of document.querySelectorAll('time')){let n=Math.ceil((Number(el.dataset.end)-Date.now())/1000);el.textContent=n<=0?'时间已过 · 请更新':(n>=86400?Math.floor(n/86400)+' 天 ':'')+[Math.floor(n/3600)%24,Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')}}
+function bar(n){return '<i><span style="width:'+Math.min(100,num(n))+'%"></span></i>'}
+function render(){
+let stale=Object.values(limits).filter(w=>w.t&&Date.now()-w.t>=300000)
+$('past').hidden=!stale.length
+$('history').textContent=stale.map(w=>w.name+' 已用 '+w.pct+'%（'+date(w.t)+'）').join('　')
+
+let all=data.reduce((a,d)=>a+d.sum,0)
+$('usage').innerHTML=data.map((d,k)=>'<article><div class=row><strong>'+names[k]+'</strong><b>'+(d.sum?fmt(d.sum):'—')+'</b></div>'+(d.sum?bar(d.sum/all*100)+'<small>输入 '+fmt(d.input)+'　其中缓存读取 '+fmt(d.cache)+'　输出 '+fmt(d.out)+'</small>':'<small>未检测到用量记录</small>')+'</article>').join('')
+$('limits').innerHTML=[...Object.values(limits),...Object.values(manual)].map(w=>'<article><div class=row><strong>'+w.name+(stale.includes(w)?" · 当前用量未知":Number.isFinite(w.pct)?' · 已用 '+w.pct+'%':'')+'</strong>'+(w.end?'<time data-end="'+w.end+'"></time>':'无重置时间')+'</div>'+(stale.includes(w)?"":bar(w.pct))+'<small>'+(w.end?'重置 '+date(w.end):'')+(w.t?'　快照 '+date(w.t):'')+'</small></article>').join('')||'没有额度快照，可手动设置。'
+let tips=[]
+if(repeat)tips.push('Codex 同一会话出现 '+repeat+' 次重复工具调用。检查相同参数的命令是否在反复重试，排除正常轮询。')
+if(large)tips.push(large+' 次请求的非缓存读取输入达到 3 万 Token。尝试只引用相关文件片段，长任务分阶段摘要后再继续。')
+$('tips').innerHTML=tips.map(x=>'<p>'+x+'</p>').join('')||(all?'未触发当前规则。重复调用检测仅支持 Codex。':'导入日志后检查重复调用和过长输入。')
+tick()}
+async function run(list,demo=false){
+if(busy)return
+let fs=Array.from(list).filter(f=>/\.jsonl?$/i.test(f.name))
+if(!fs.length){$('status').textContent='请选择 JSONL 或 JSON 日志';return}
+stopLive();fs.sort((a,b)=>b.lastModified-a.lastModified);busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);reset();render()
+try{let i=0;for(let f of fs){$('status').textContent='本地分析中 '+(++i)+' / '+fs.length;try{await read(f);if(i<=4||i%8===0)render()}catch{errors++}}
+$('status').textContent=(demo?'示例数据 · ':'')+fs.length+' 个文件 · '+(data.some(x=>x.sum)?'共 '+fmt(data.reduce((a,d)=>a+d.sum,0))+' Token':'未识别用量')+' · 跳过 '+skip+' 条 · 读取失败 '+errors;render()}
+finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+for(let [a,b] of [['pick','files'],['dir','folder']]){$(a).onclick=()=>$(b).click();$(b).onchange=e=>{run(e.target.files);e.target.value=''}}
+document.ondragover=e=>e.preventDefault();document.ondrop=e=>{e.preventDefault();run(e.dataTransfer.files)}
+$('form').onsubmit=e=>{e.preventDefault();if(busy)return;let name=$('tool').value+' · '+$('period').value+'（手动）';manual[name]={name,end:new Date($('when').value).getTime()};render()}
+$('clear').onclick=()=>{stopLive();reset();$('form').reset();render();$('status').textContent='已清空本页数据'}
+$('demo').onclick=()=>{let call={type:'function_call',name:'read',arguments:'example.txt'},v={input_tokens:72000,cached_input_tokens:24000,output_tokens:3100,total_tokens:75100};run([new File([JSON.stringify([call,call,{timestamp:new Date().toISOString(),type:'token_count',info:{total_token_usage:v,last_token_usage:v},rate_limits:{primary:{window_minutes:300,used_percent:62,resets_at:Date.now()/1000+7200}}},{type:'assistant',message:{usage:{input_tokens:23000,output_tokens:1000}}}])],'demo.json')],true)}
+
+let root=null,epoch=0,checking=false,cache=new Map(),lastCheck=0
+function stopLive(){root=null;epoch++;stats.clear();cache.clear();lastCheck=0;$('check').hidden=$('stop').hidden=true;$('note').textContent=''}
+function freshness(){
+let t=Math.max(0,...Object.values(limits).map(w=>w.t)),age=Math.floor((Date.now()-t)/1000)
+$('fresh').textContent=(lastCheck?'上次检查 '+date(lastCheck)+'　':'')+(t?'最新快照 '+date(t)+' · '+(age<0?'请检查系统时间':age<60?age+' 秒前':Math.floor(age/60)+' 分钟前')+(age>=300?'，日志未提供更新值':''):'')
+$('fresh').style.color=age>=300?'#995109':'#097467'
+}
+async function scanTail(f,id){let current=epoch;
+let key=f.size+'-'+f.lastModified
+if(cache.get(id)===key)return
+let pos=f.size,rest='',hits=new Set()
+while(pos>0){
+let start=Math.max(pos-131072,0),rows=((await f.slice(start,pos).text())+rest).split('\n')
+if(current!==epoch)return;pos=start;rest=start?rows.shift():''
+if(rest.length>cap)rest=''
+for(let j=rows.length-1;j>=0;j--){
+let line=rows[j];if(!line.includes('rate_limits')||!line.includes('token_count'))continue
+try{let r=JSON.parse(line),p=r.payload||r,l=p.rate_limits
+if(p.type!=='token_count'||!l||l.limit_id&&l.limit_id!=='codex')continue
+if(current!==epoch||root===null)return
+parse({...r,payload:{type:'token_count',rate_limits:l}},{})
+for(let a of ['primary','secondary'])if(l[a])hits.add(a)
+if(hits.size===2){cache.set(id,key);return}
+}catch{}
+}
+}
+cache.set(id,key)
+}
+
+let stats=new Map()
+async function collect(f,id,gen){
+const key=f.size+'-'+f.lastModified
+if(stats.get(id)?.key===key)return
+let s={calls:new Set(),rep:0,big:0,key,id,path:id.split("/").pop(),when:0}
+let tail='',discard=false
+for await(let block of f.stream().pipeThrough(new TextDecoderStream())){
+if(gen!==epoch)return
+let lines=block.split('\n')
+for(let j=0;j<lines.length;j++){
+if(!discard)tail+=lines[j]
+if(tail.length>cap){discard=true;tail=''}
+if(j===lines.length-1)break
+if(!discard)processLine(tail)
+discard=false;tail=''
+}}
+processLine(tail)
+if(gen===epoch){delete s.calls;stats.set(id,s)}
+function processLine(line){
+if(!/token_count|function_call|session_meta/.test(line))return
+try{let r=JSON.parse(line),p=r.payload||r
+if(!['token_count','function_call','session_meta'].includes(p.type))return
+if(p.type==='token_count')s.when=Math.max(s.when,Date.parse(r.timestamp)||0)
+parse(r,s)
+}catch{}
+}}
+function summarize(){
+let unique=new Map()
+for(let s of stats.values())if(s.u&&(!unique.has(s.id)||unique.get(s.id).when<s.when))unique.set(s.id,s)
+let rows=[...unique.values()].sort((a,b)=>b.u.total_tokens-a.u.total_tokens)
+data[0]={sum:0,input:0,out:0,cache:0};repeat=large=0
+for(let s of rows){add(0,s.u);repeat+=s.rep;large+=s.big}
+$('rank').hidden=!rows.length
+$('top').replaceChildren()
+for(let s of rows.slice(0,5)){
+let a=document.createElement('article'),b=document.createElement('strong'),c=document.createElement('div'),d=document.createElement('small')
+b.textContent=fmt(num(s.u.total_tokens))+' Token · 占 '+Math.round(num(s.u.total_tokens)*100/(data[0].sum||1))+'%'
+c.textContent='重复调用 '+s.rep+' 次 · 长输入 '+s.big+' 次'
+d.textContent='最近记录 '+date(s.when)+' · '+s.path
+a.append(b,c,d);$('top').append(a)}
+$('status').textContent=rows.length+' 个有用量的会话 · '+fmt(data[0].sum)+' Token · 含缓存读取'
+render()
+}
+
+async function poll(){
+if(checking||!root)return
+checking=true;let gen=epoch,failed=0,count=0,jobs=[]
+$('check').disabled=true
+async function walk(dir,path){
+let entries=[]
+for await(let entry of dir.values())entries.push(entry)
+entries.sort((a,b)=>b.name.localeCompare(a.name))
+for(let e of entries){
+if(epoch!==gen)return
+if(e.kind==='directory'){await walk(e,path+e.name+'/');continue}
+if(!/.jsonl$/i.test(e.name))continue
+try{let f=await e.getFile()
+if(epoch!==gen)return
+jobs.push([f,path+e.name]);await scanTail(f,path+e.name);count++
+if(epoch===gen&&count<=4)render()
+}catch{failed++}
+}}
+try{await walk(root,'')
+if(gen!==epoch)return
+lastCheck=Date.now();render()
+let paths=new Set(jobs.map(x=>x[1]))
+for(let path of stats.keys())if(!paths.has(path))stats.delete(path)
+let n=0
+for(let [f,id] of jobs){
+if(gen!==epoch)return
+try{await collect(f,id,gen)}catch{failed++}
+if(gen!==epoch)return
+n++
+if(n===1||n%8===0){summarize();$('note').textContent='正在分析 '+n+' / '+jobs.length}}
+summarize()
+if(epoch===gen){lastCheck=Date.now();render();$('note').textContent='监测中 · 已检查 '+count+' 个文件 · 失败 '+failed+' 个 · 前台每 5 秒检查，同步用量和提示。'}}
+catch{if(gen===epoch)$('note').textContent='读取中断，请重新连接目录。'}
+finally{checking=false;$('check').disabled=false}
+}
+$('live').onclick=async()=>{
+if(!window.showDirectoryPicker){$('note').textContent='请使用桌面版 Edge 或 Chrome，或选择一次性导入。';return}
+try{let d=await showDirectoryPicker({mode:'read'})
+if(busy)return
+stopLive();reset();render();root=d;$('stop').hidden=$('check').hidden=false
+$('status').textContent='正在读取 Codex 用量和重复操作…'
+$('note').textContent='正在查找最近的额度记录…';poll()
+}catch(e){if(e.name!=='AbortError')$('note').textContent='无法连接，请检查目录读取权限。'}
+}
+$('check').onclick=poll
+$('stop').onclick=()=>{stopLive();$('note').textContent='已停止，保留最后快照。'}
+setInterval(()=>{if(!document.hidden)poll()},5000)
+document.onvisibilitychange=()=>{if(!document.hidden)poll()}
+setInterval(()=>{if($('past').hidden&&Object.values(limits).some(w=>w.t&&Date.now()-w.t>=300000))render()},1000)
+$('usage').parentElement.before($('limits').parentElement)
+
+reset();render();setInterval(tick,1000)
+</script></html>
